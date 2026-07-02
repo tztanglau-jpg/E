@@ -1,0 +1,137 @@
+import streamlit as st
+import google.generativeai as genai
+from PIL import Image
+import json
+
+# 配置網頁標題
+st.set_page_config(page_title="拍照英文單字測驗機", layout="centered")
+st.title("📸 拍照英文單字測驗機")
+st.write("拍下書本、單字表或雜誌，AI 將自動辨識 10 個單字並考考你！")
+
+# 1. 設定 Gemini API 金鑰（請替換為您自己的金鑰）
+# 取得金鑰請至：https://google.com
+GOOGLE_API_KEY = "YOUR_GEMINI_API_KEY"
+genai.configure(api_key=GOOGLE_API_KEY)
+
+# 初始化 Session State 用於儲存考卷資訊與作答狀態
+if "quiz_data" not in st.session_state:
+    st.session_state.quiz_data = None
+if "submitted" not in st.session_state:
+    st.session_state.submitted = False
+
+# 2. 影像輸入元件（支援拍照與上傳）
+img_file = st.camera_input("請對準英文文字拍照")
+
+if img_file and st.session_state.quiz_data is None:
+    with st.spinner("🧙‍♂️ AI 正在辨識單字並命題中，請稍候..."):
+        try:
+            image = Image.open(img_file)
+            model = genai.GenerativeModel('gemini-1.5-flash')
+            
+            # 設計 Prompt 嚴格要求 AI 輸出 JSON 格式，方便程式解析
+            prompt = """
+            分析這張圖片中的英文文字，找出 10 個具代表性的英文單字。
+            針對這 10 個單字設計測驗，包含：
+            - 5 題單選題（4個選項，給予適當的英文上下文或字義解釋）
+            - 5 題填空題（句子中挖空，如: "He is a ________ boy."）
+            
+            請嚴格以 JSON 格式回傳，不要包含任何 markdown 標記（如 ```json），格式如下：
+            {
+              "questions": [
+                {
+                  "type": "choice",
+                  "id": 1,
+                  "question": "題目敘述...",
+                  "options": ["A. xx", "B. xx", "C. xx", "D. xx"],
+                  "answer": "A",
+                  "explanation": "中文解析..."
+                },
+                {
+                  "type": "fill",
+                  "id": 6,
+                  "question": "題目敘述 (底線請用 _____ )",
+                  "answer": "正確單字",
+                  "explanation": "中文解析..."
+                }
+              ]
+            }
+            """
+            
+            response = model.generate_content([prompt, image])
+            
+            # 清理可能夾帶的 Markdown 語法並解析 JSON
+            clean_text = response.text.replace("```json", "").replace("```", "").strip()
+            st.session_state.quiz_data = json.loads(clean_text)
+            st.rerun()
+            
+        except Exception as e:
+            st.error(f"產製題目失敗，請確認 API 金鑰或重新拍照。錯誤訊息: {e}")
+
+# 3. 顯示測驗題目
+if st.session_state.quiz_data:
+    st.subheader("📝 測驗開始（共 10 題）")
+    user_answers = {}
+    
+    # 輪流渲染每一題
+    for q in st.session_state.quiz_data["questions"]:
+        st.markdown(f"**第 {q['id']} 題**")
+        
+        if q["type"] == "choice":
+            user_answers[q["id"]] = st.radio(
+                q["question"], 
+                options=q["options"], 
+                key=f"q_{q['id']}"
+            )
+        elif q["type"] == "fill":
+            user_answers[q["id"]] = st.text_input(
+                q["question"], 
+                key=f"q_{q['id']}"
+            )
+        st.write("---")
+        
+    # 提交按鈕
+    if not st.session_state.submitted:
+        if st.button("🚀 提交試卷", type="primary"):
+            st.session_state.submitted = True
+            st.rerun()
+
+# 4. 批改與顯示成果
+if st.session_state.submitted and st.session_state.quiz_data:
+    st.subheader("📊 測驗結果")
+    score = 0
+    total = len(st.session_state.quiz_data["questions"])
+    
+    for q in st.session_state.quiz_data["questions"]:
+        u_ans = user_answers.get(q["id"], "").strip()
+        ref_ans = q["answer"].strip()
+        
+        st.markdown(f"**第 {q['id']} 題：{q['question']}**")
+        
+        # 判定對錯
+        is_correct = False
+        if q["type"] == "choice":
+            # 檢查選擇題答案開頭字母 (如 "A") 是否與使用者選的選項開頭一致
+            if u_ans.get(0, '') == ref_ans or ref_ans in u_ans:
+                is_correct = True
+        elif q["type"] == "fill":
+            # 忽略大小寫進行填空題比對
+            if u_ans.lower() == ref_ans.lower():
+                is_correct = True
+                
+        if is_correct:
+            st.success(f"🟢 正確！您的答案：{u_ans}")
+            score += 1
+        else:
+            st.error(f"🔴 錯誤！您的答案：{u_ans} | 正確答案：{ref_ans}")
+            
+        st.caption(f"💡 **解析：** {q['explanation']}")
+        st.write("---")
+        
+    st.balloons()
+    st.metric(label="最終得分", value=f"{score} / {total}", delta=f"答對率 {int(score/total*100)}%")
+    
+    # 重新測驗按鈕
+    if st.button("🔄 重新拍照測驗"):
+        st.session_state.quiz_data = None
+        st.session_state.submitted = False
+        st.rerun()
